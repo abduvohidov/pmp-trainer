@@ -22,6 +22,10 @@ export function firebaseConfig() {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let sdk: Promise<{ auth: any; db: any; mod: any; fs: any }> | null = null
+// the resolved SDK, kept so sign-in can open Google's popup in the same tick as the click
+// (Safari and in-app browsers block a popup opened after any await)
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+let ready: { auth: any; db: any; mod: any; fs: any } | null = null
 
 function load() {
   if (sdk) return sdk
@@ -31,7 +35,8 @@ function load() {
     const mod = await import(/* @vite-ignore */ `${FB}/firebase-auth.js`)
     const fs = await import(/* @vite-ignore */ `${FB}/firebase-firestore.js`)
     const a = app.initializeApp(cfg)
-    return { auth: mod.getAuth(a), db: fs.getFirestore(a), mod, fs }
+    ready = { auth: mod.getAuth(a), db: fs.getFirestore(a), mod, fs }
+    return ready
   })()
   return sdk
 }
@@ -53,6 +58,13 @@ export const firebaseBackend: Backend = {
   kind: 'firebase',
   async currentUser() {
     const { auth, mod } = await load()
+    // coming back from the redirect fallback
+    try {
+      const r = await mod.getRedirectResult(auth)
+      if (r?.user) return toUser(r.user)
+    } catch {
+      /* ignore: shown on the next attempt */
+    }
     return new Promise((resolve) => {
       const unsub = mod.onAuthStateChanged(auth, (u: unknown) => {
         unsub()
@@ -60,11 +72,23 @@ export const firebaseBackend: Backend = {
       })
     })
   },
-  async signIn() {
-    const { auth, mod } = await load()
-    const provider = new mod.GoogleAuthProvider()
-    const res = await mod.signInWithPopup(auth, provider)
-    return toUser(res.user)
+  signIn() {
+    const run = ({ auth, mod }: { auth: any; mod: any }) => { // eslint-disable-line @typescript-eslint/no-explicit-any
+      const provider = new mod.GoogleAuthProvider()
+      provider.setCustomParameters({ prompt: 'select_account' })
+      return mod.signInWithPopup(auth, provider).then(
+        (res: { user: unknown }) => toUser(res.user),
+        (e: { code?: string }) => {
+          // popup not allowed here → sign in by going to Google's page and back
+          if (e?.code === 'auth/popup-blocked' || e?.code === 'auth/operation-not-supported-in-this-environment' || e?.code === 'auth/web-storage-unsupported') {
+            return mod.signInWithRedirect(auth, provider).then(() => new Promise(() => {}))
+          }
+          throw e
+        },
+      )
+    }
+    // no await before the popup when the SDK is already loaded (it is, after the first screen)
+    return ready ? run(ready) : load().then(run)
   },
   async signOut() {
     const { auth, mod } = await load()

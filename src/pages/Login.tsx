@@ -83,7 +83,15 @@ export function Login() {
     try {
       await signIn({ name })
     } catch (e) {
-      setErr((e as Error).message)
+      const code = (e as { code?: string }).code || ''
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return
+      setErr(
+        code === 'auth/popup-blocked'
+          ? lang === 'ru' ? 'Браузер заблокировал окно входа. Разрешите всплывающие окна для этого сайта и нажмите ещё раз.' : 'Your browser blocked the sign-in window. Allow pop-ups for this site and try again.'
+          : code === 'auth/network-request-failed'
+            ? lang === 'ru' ? 'Нет связи с Google. Проверьте интернет и попробуйте ещё раз.' : 'Cannot reach Google. Check your connection and try again.'
+            : lang === 'ru' ? 'Не удалось войти. Попробуйте ещё раз или откройте сайт в Chrome/Safari.' : 'Sign-in failed. Try again or open the site in Chrome/Safari.',
+      )
     } finally {
       setBusy(false)
     }
